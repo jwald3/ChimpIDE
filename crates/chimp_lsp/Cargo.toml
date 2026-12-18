@@ -1,0 +1,30 @@
+[package]
+name = "chimp_lsp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+lsp-types.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# Scripted LSP server for tests/client.rs (not shipped).
+[[bin]]
+name = "chimp-lsp-stub"
+path = "tests/support/lsp_stub.rs"
+test = false
+doc = false
+bench = false

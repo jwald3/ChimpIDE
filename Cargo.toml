@@ -1,0 +1,87 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/chimp_core",
+    "crates/chimp_git",
+    "crates/chimp_ado",
+    "crates/chimp_ai",
+    "crates/chimp_lsp",
+    "crates/chimp_app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Proprietary"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "warn"
+dbg_macro = "deny"
+todo = "deny"
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+
+[workspace.dependencies]
+# UI (exact pin: pre-1.0 framework, research R1; gpui-kit pins the matching gpui)
+gpui-kit = "=1.0.0"
+
+# Internal crates
+chimp_core = { path = "crates/chimp_core" }
+chimp_git = { path = "crates/chimp_git" }
+chimp_ado = { path = "crates/chimp_ado" }
+chimp_ai = { path = "crates/chimp_ai" }
+chimp_lsp = { path = "crates/chimp_lsp" }
+
+# Shared
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+thiserror = "2"
+regex = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
+ulid = { version = "1", features = ["serde"] }
+similar = "2"
+globset = "0.4"
+ignore = "0.4"
+notify = "9"
+async-channel = "2"
+quick-xml = "0.41"
+nucleo = "0.5"
+grep-searcher = "0.1"
+grep-regex = "0.1"
+lsp-types = "0.97"
+keyring = { version = "3", features = ["windows-native"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "sync", "io-util"] }
+portable-pty = "0.9"
+vt100 = "0.18"
+
+# Dev
+wiremock = "0.6"
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+strip = true
+panic = "abort"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1
+# Dependencies (GPUI above all) with full debug info made ~500 MB PDBs per test binary and
+# linker failures (LNK1140/LNK1201) when several were written at once; line tables keep
+# file:line in backtraces.
+debug = "line-tables-only"

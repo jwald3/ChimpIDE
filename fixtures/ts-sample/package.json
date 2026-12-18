@@ -1,0 +1,12 @@
+{
+  "name": "ts-sample",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "node --experimental-strip-types --test --test-reporter=junit --test-reporter-destination=test-results.xml \"test/**/*.test.ts\""
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0"
+  }
+}

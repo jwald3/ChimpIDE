@@ -1,0 +1,65 @@
+# ChimpIDE CI — Constitution Quality Gates 1–7 (see .specify/memory/constitution.md)
+# and footprint budgets (specs/001-ai-first-ide/research.md R2).
+
+trigger:
+  branches:
+    include: [main]
+pr:
+  branches:
+    include: [main]
+
+pool:
+  vmImage: windows-2025
+
+variables:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+steps:
+  - checkout: self
+    fetchDepth: 0
+
+  - pwsh: |
+      Invoke-WebRequest https://win.rustup.rs/x86_64 -OutFile rustup-init.exe
+      ./rustup-init.exe -y --default-toolchain none --profile minimal
+      echo "##vso[task.prependpath]$env:USERPROFILE\.cargo\bin"
+    displayName: Install rustup (toolchain comes from rust-toolchain.toml)
+
+  - pwsh: |
+      cargo --version
+      cargo install cargo-nextest cargo-llvm-cov --locked
+    displayName: Install test tools
+
+  - pwsh: cargo build --workspace --all-targets --locked
+    displayName: "Gate 1: Build"
+
+  - pwsh: |
+      cargo fmt --all --check
+      cargo clippy --workspace --all-targets --locked -- -D warnings
+    displayName: "Gate 2: Static analysis"
+
+  - pwsh: cargo llvm-cov nextest --workspace --locked --lcov --output-path lcov.info
+    displayName: "Gates 3 & 5: Tests (unit, contract, integration) with coverage"
+
+  - pwsh: ./scripts/coverage-gate.ps1 -Lcov lcov.info -BaseRef origin/main -Minimum 80
+    displayName: "Gate 4: Coverage ≥ 80% on changed lines"
+    condition: eq(variables['Build.Reason'], 'PullRequest')
+
+  - pwsh: |
+      ./fixtures/generate-medium-repo.ps1
+      cargo build -p chimp_app --release --locked
+      cargo test -p chimp_app --release --test footprint --locked -- --ignored
+    displayName: "Footprint & performance budgets (research R2)"
+
+  - pwsh: |
+      # R2 budgets the download (portable zip), not the unpacked binary.
+      New-Item -ItemType Directory -Force dist | Out-Null
+      Compress-Archive -Path target/release/chimpide.exe -DestinationPath dist/chimpide-win-x64.zip -Force
+      $exe = [math]::Round((Get-Item target/release/chimpide.exe).Length / 1MB, 1)
+      $mb = [math]::Round((Get-Item dist/chimpide-win-x64.zip).Length / 1MB, 1)
+      "chimpide.exe: $exe MB; portable zip: $mb MB"
+      if ($mb -gt 25) { throw "Portable zip is $mb MB; budget is 25 MB (research R2)" }
+    displayName: "Artifact size budget"
+
+  - publish: dist/chimpide-win-x64.zip
+    artifact: chimpide-win-x64

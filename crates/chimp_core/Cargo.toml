@@ -1,0 +1,31 @@
+[package]
+name = "chimp_core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+toml.workspace = true
+globset.workspace = true
+regex.workspace = true
+quick-xml.workspace = true
+keyring.workspace = true
+serde_json.workspace = true
+tracing-subscriber.workspace = true
+ulid.workspace = true
+ignore.workspace = true
+nucleo.workspace = true
+grep-searcher.workspace = true
+grep-regex.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tracing.workspace = true
+serde.workspace = true
