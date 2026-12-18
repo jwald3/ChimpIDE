@@ -3,10 +3,8 @@
 //! draft toggle, push-preview confirmation if unpushed, and creates the PR linked to the work item.
 
 use chimp_ado::models::{PullRequest, PullRequestDraft};
-use chimp_ai::claude::{ClaudeAuth, ClaudeClient};
-use chimp_ai::drafting::draft_pull_request;
+use chimp_ai::drafting::{DraftBackend, draft_pull_request};
 use chimp_core::project::Project;
-use chimp_core::secrets::SecretStore;
 use chimp_core::session::WorkItemRef;
 use chimp_git::{CommitSummary, DiffTarget, Git};
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
@@ -124,23 +122,18 @@ impl CreatePrPanel {
     }
 
     fn draft_with_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let auth = match ClaudeAuth::resolve(&SecretStore::default()) {
-            Ok(a) => a,
+        let backend = match DraftBackend::resolve(
+            self.project.config.ai.provider,
+            &self.project.config.ai.model,
+            &self.project.root_path,
+        ) {
+            Ok(b) => b,
             Err(e) => {
                 self.status = Some(e.to_string());
                 cx.notify();
                 return;
             }
         };
-        let client = match ClaudeClient::new(auth) {
-            Ok(c) => c,
-            Err(e) => {
-                self.status = Some(e.to_string());
-                cx.notify();
-                return;
-            }
-        };
-        let model = self.project.config.ai.model.clone();
         let commits_txt = self
             .commits
             .iter()
@@ -157,8 +150,7 @@ impl CreatePrPanel {
                 .background_executor()
                 .spawn(async move {
                     runtime().block_on(draft_pull_request(
-                        &client,
-                        &model,
+                        &backend,
                         &commits_txt,
                         &diff,
                         wi.as_ref(),

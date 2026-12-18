@@ -25,6 +25,7 @@ actions!(
         ToggleTerminal,
         ToggleAi,
         ToggleMyWork,
+        ToggleFeedback,
         TogglePullRequests,
         Build,
         RunTests,

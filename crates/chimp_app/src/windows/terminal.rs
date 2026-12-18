@@ -218,7 +218,7 @@ impl TerminalSession {
         cwd: &Path,
         rows: u16,
         cols: u16,
-        wake_tx: async_channel::Sender<()>,
+        wake_tx: Option<async_channel::Sender<()>>,
     ) -> Self {
         let rows_nz = NonZeroU16::new(rows.max(4)).unwrap_or(vt100::Parser::DEFAULT_ROWS);
         let cols_nz = NonZeroU16::new(cols.max(20)).unwrap_or(vt100::Parser::DEFAULT_COLS);
@@ -301,7 +301,9 @@ impl TerminalSession {
                             drop(guard);
                             g_clone.fetch_add(1, Ordering::Release);
                             d_clone.store(true, Ordering::Release);
-                            let _ = wake_tx.try_send(());
+                            if let Some(tx) = &wake_tx {
+                                let _ = tx.try_send(());
+                            }
                         }
                         Err(_) => break,
                     }
@@ -309,7 +311,9 @@ impl TerminalSession {
                 e_clone.store(true, Ordering::Release);
                 g_clone.fetch_add(1, Ordering::Release);
                 d_clone.store(true, Ordering::Release);
-                let _ = wake_tx.try_send(());
+                if let Some(tx) = &wake_tx {
+                    let _ = tx.try_send(());
+                }
             });
 
         Self {
@@ -502,6 +506,7 @@ pub struct TerminalPanel {
     active: usize,
     next_id: usize,
     has_git_bash: bool,
+    event_driven_wake: bool,
     measured_size: Arc<Mutex<(u16, u16)>>,
     wake_tx: async_channel::Sender<()>,
     render_cache: Option<RenderCache>,
@@ -512,7 +517,8 @@ pub struct TerminalPanel {
 
 impl TerminalPanel {
     /// Creates the terminal tool window rooted at `root` and starts an initial PowerShell session.
-    pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+    /// Pass `event_driven_wake = true` in the desktop app (disabled in single-threaded `TestAppContext`).
+    pub fn new(root: PathBuf, event_driven_wake: bool, cx: &mut Context<Self>) -> Self {
         let has_git_bash = find_git_bash().is_some();
         let (wake_tx, wake_rx) = async_channel::bounded(1);
         let initial = TerminalSession::spawn(
@@ -521,7 +527,7 @@ impl TerminalPanel {
             &root,
             INITIAL_ROWS,
             INITIAL_COLS,
-            wake_tx.clone(),
+            event_driven_wake.then(|| wake_tx.clone()),
         );
         let mut panel = Self {
             root,
@@ -529,6 +535,7 @@ impl TerminalPanel {
             active: 0,
             next_id: 2,
             has_git_bash,
+            event_driven_wake,
             measured_size: Arc::new(Mutex::new((INITIAL_ROWS, INITIAL_COLS))),
             wake_tx,
             render_cache: None,
@@ -536,7 +543,9 @@ impl TerminalPanel {
             focus: cx.focus_handle(),
             _wake_task: None,
         };
-        panel.start_wake_listener(wake_rx, cx);
+        if event_driven_wake {
+            panel.start_wake_listener(wake_rx, cx);
+        }
         panel
     }
 
@@ -548,7 +557,14 @@ impl TerminalPanel {
             .measured_size
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let session = TerminalSession::spawn(id, shell, &self.root, rows, cols, self.wake_tx.clone());
+        let session = TerminalSession::spawn(
+            id,
+            shell,
+            &self.root,
+            rows,
+            cols,
+            self.event_driven_wake.then(|| self.wake_tx.clone()),
+        );
         self.sessions.push(session);
         self.active = self.sessions.len() - 1;
         self.status_toast = None;
@@ -584,7 +600,7 @@ impl TerminalPanel {
             .measured_size
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let wake_tx = self.wake_tx.clone();
+        let wake_tx = self.event_driven_wake.then(|| self.wake_tx.clone());
         if let Some(old) = self.sessions.get_mut(self.active) {
             old.terminate();
             *old = TerminalSession::spawn(id, shell, &cwd, rows, cols, wake_tx);
@@ -1409,7 +1425,7 @@ mod tests {
     fn conpty_powershell_and_cmd_echo_works() {
         let cwd = std::env::current_dir().expect("cwd");
         let (tx, _rx) = async_channel::bounded(8);
-        let mut ps = TerminalSession::spawn(1, ShellKind::PowerShell, &cwd, 24, 100, tx.clone());
+        let mut ps = TerminalSession::spawn(1, ShellKind::PowerShell, &cwd, 24, 100, Some(tx.clone()));
         std::thread::sleep(Duration::from_millis(1200));
         ps.write_bytes(b"echo CHIMP_PS_OK\r");
         std::thread::sleep(Duration::from_millis(1000));
@@ -1420,7 +1436,7 @@ mod tests {
             "PowerShell did not echo CHIMP_PS_OK:\n{ps_out}"
         );
 
-        let mut cmd = TerminalSession::spawn(2, ShellKind::Cmd, &cwd, 24, 100, tx);
+        let mut cmd = TerminalSession::spawn(2, ShellKind::Cmd, &cwd, 24, 100, Some(tx));
         std::thread::sleep(Duration::from_millis(600));
         cmd.write_bytes(b"echo CHIMP_CMD_OK\r");
         std::thread::sleep(Duration::from_millis(600));

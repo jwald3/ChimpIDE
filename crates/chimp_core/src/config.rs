@@ -135,9 +135,23 @@ pub struct RunBudget {
     pub max_tokens: u64,
 }
 
+/// AI backend provider (`claude_code` uses local Claude Code CLI & subscription; `anthropic_api`
+/// calls the Anthropic Messages HTTP API directly with an API key).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiProvider {
+    /// Local `claude` (Claude Code CLI) — inherits subscription login, MCP servers, skills, CLAUDE.md.
+    #[default]
+    ClaudeCode,
+    /// Direct Anthropic Messages API (requires `ANTHROPIC_API_KEY` or Credential Manager key).
+    AnthropicApi,
+}
+
 /// `[ai]` section.
 #[derive(Debug, Clone, Serialize)]
 pub struct AiConfig {
+    /// Which AI backend runs prompts (`claude_code` or `anthropic_api`).
+    pub provider: AiProvider,
     /// Claude model id.
     pub model: String,
     /// Approval mode.
@@ -156,7 +170,8 @@ pub struct AiConfig {
 impl PartialEq for AiConfig {
     fn eq(&self, other: &Self) -> bool {
         // `matcher` is derived from `exclusions`, so it is not compared.
-        self.model == other.model
+        self.provider == other.provider
+            && self.model == other.model
             && self.mode == other.mode
             && self.instructions_files == other.instructions_files
             && self.budget == other.budget
@@ -251,6 +266,54 @@ pub struct BuildConfig {
     pub quick_actions: Vec<QuickAction>,
 }
 
+/// Authentication mode for an application's feedback API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedbackAuth {
+    /// Windows Integrated Authentication (Kerberos/NTLM via Negotiate).
+    #[default]
+    Negotiate,
+    /// No authentication header (e.g. local dev server).
+    None,
+}
+
+/// One environment target for an application's feedback API (e.g. dev / test / prod).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedbackEnvironment {
+    /// Display & lookup name (e.g. `"dev"`, `"test"`, `"prod"`, `"local"`).
+    pub name: String,
+    /// Visual environment stripe category.
+    #[serde(default)]
+    pub env: EnvKind,
+    /// Application root URL (e.g. `"https://apis-dev.ica.com/SurveyIntelligence"`).
+    pub base_url: String,
+}
+
+/// `[feedback]` section — connects ChimpIDE's Feedback Inbox to an app's feedback API/database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedbackConfig {
+    /// Default environment name (e.g. `"dev"`).
+    pub default_env: String,
+    /// Relative API path for feedback items (default `"api/feedback"`).
+    pub endpoint: String,
+    /// Authentication mode (`negotiate` or `none`).
+    pub auth: FeedbackAuth,
+    /// Configured environments (auto-detected from repo `appsettings.json` when empty).
+    #[serde(default)]
+    pub environments: Vec<FeedbackEnvironment>,
+}
+
+impl Default for FeedbackConfig {
+    fn default() -> Self {
+        Self {
+            default_env: "dev".into(),
+            endpoint: "api/feedback".into(),
+            auth: FeedbackAuth::Negotiate,
+            environments: Vec::new(),
+        }
+    }
+}
+
 /// Effective project configuration.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ProjectConfig {
@@ -262,6 +325,8 @@ pub struct ProjectConfig {
     pub ai: AiConfig,
     /// `[build]`
     pub build: BuildConfig,
+    /// `[feedback]`
+    pub feedback: FeedbackConfig,
 }
 
 impl Default for ProjectConfig {
@@ -274,6 +339,7 @@ impl Default for ProjectConfig {
             },
             azure_devops: AzureDevOpsConfig::default(),
             ai: AiConfig {
+                provider: AiProvider::ClaudeCode,
                 model: "claude-opus-5-5".into(),
                 mode: AiMode::Autonomous,
                 instructions_files: strings(&[
@@ -297,6 +363,7 @@ impl Default for ProjectConfig {
                 profiles: Vec::new(),
                 quick_actions: Vec::new(),
             },
+            feedback: FeedbackConfig::default(),
         }
     }
 }
@@ -327,6 +394,7 @@ struct Partial {
     organization: Option<String>,
     project: Option<String>,
     repository: Option<String>,
+    provider: Option<AiProvider>,
     model: Option<String>,
     mode: Option<AiMode>,
     instructions_files: Option<Vec<String>>,
@@ -340,6 +408,10 @@ struct Partial {
     test_results_glob: Option<String>,
     profiles: Option<Vec<RunProfile>>,
     quick_actions: Option<Vec<QuickAction>>,
+    feedback_default_env: Option<String>,
+    feedback_endpoint: Option<String>,
+    feedback_auth: Option<FeedbackAuth>,
+    feedback_environments: Option<Vec<FeedbackEnvironment>>,
 }
 
 impl Partial {
@@ -363,6 +435,7 @@ impl Partial {
             organization: self.organization.or(lower.organization),
             project: self.project.or(lower.project),
             repository: self.repository.or(lower.repository),
+            provider: self.provider.or(lower.provider),
             model: self.model.or(lower.model),
             mode: self.mode.or(lower.mode),
             instructions_files: self.instructions_files.or(lower.instructions_files),
@@ -376,6 +449,10 @@ impl Partial {
             test_results_glob: self.test_results_glob.or(lower.test_results_glob),
             profiles: self.profiles.or(lower.profiles),
             quick_actions: self.quick_actions.or(lower.quick_actions),
+            feedback_default_env: self.feedback_default_env.or(lower.feedback_default_env),
+            feedback_endpoint: self.feedback_endpoint.or(lower.feedback_endpoint),
+            feedback_auth: self.feedback_auth.or(lower.feedback_auth),
+            feedback_environments: self.feedback_environments.or(lower.feedback_environments),
         }
     }
 
@@ -387,6 +464,7 @@ impl Partial {
         set(&mut c.azure_devops.organization, self.organization);
         set(&mut c.azure_devops.project, self.project);
         set(&mut c.azure_devops.repository, self.repository);
+        set(&mut c.ai.provider, self.provider);
         set(&mut c.ai.model, self.model);
         set(&mut c.ai.mode, self.mode);
         set(&mut c.ai.instructions_files, self.instructions_files);
@@ -402,6 +480,10 @@ impl Partial {
         set(&mut c.build.test_results_glob, self.test_results_glob);
         set(&mut c.build.profiles, self.profiles);
         set(&mut c.build.quick_actions, self.quick_actions);
+        set(&mut c.feedback.default_env, self.feedback_default_env);
+        set(&mut c.feedback.endpoint, self.feedback_endpoint);
+        set(&mut c.feedback.auth, self.feedback_auth);
+        set(&mut c.feedback.environments, self.feedback_environments);
         c
     }
 }
@@ -441,7 +523,7 @@ fn parse_file(text: &str, source: ConfigSource, diagnostics: &mut Vec<Diagnostic
     r.unknown_keys(
         &table,
         "",
-        &["schema", "git", "azure_devops", "ai", "build"],
+        &["schema", "git", "azure_devops", "ai", "build", "feedback"],
     );
 
     let mut p = Partial::default();
@@ -495,6 +577,26 @@ fn parse_file(text: &str, source: ConfigSource, diagnostics: &mut Vec<Diagnostic
                 p.quick_actions = Some(parsed);
             } else {
                 r.warn("build.quick_actions", "invalid quick actions ignored".into());
+            }
+        }
+    }
+    if let Some(fb) = r.section(&table, "", "feedback") {
+        r.unknown_keys(
+            fb,
+            "feedback.",
+            &["default_env", "endpoint", "auth", "environments"],
+        );
+        p.feedback_default_env = r.value(fb, "feedback.", "default_env", parse_nonempty);
+        p.feedback_endpoint = r.value(fb, "feedback.", "endpoint", parse_nonempty);
+        p.feedback_auth = r.value(fb, "feedback.", "auth", parse_enum);
+        if let Some(val) = fb.get("environments") {
+            if let Ok(parsed) = val.clone().try_into::<Vec<FeedbackEnvironment>>() {
+                p.feedback_environments = Some(parsed);
+            } else {
+                r.warn(
+                    "feedback.environments",
+                    "invalid feedback environments ignored".into(),
+                );
             }
         }
     }
@@ -560,6 +662,7 @@ impl Reader<'_> {
 
     fn read_ai(&mut self, ai: &Table, p: &mut Partial) {
         let known = [
+            "provider",
             "model",
             "mode",
             "instructions_files",
@@ -568,6 +671,7 @@ impl Reader<'_> {
             "allowed_commands",
         ];
         self.unknown_keys(ai, "ai.", &known);
+        p.provider = self.value(ai, "ai.", "provider", parse_enum);
         p.model = self.value(ai, "ai.", "model", parse_nonempty);
         p.mode = self.value(ai, "ai.", "mode", parse_enum);
         p.instructions_files = self.value(ai, "ai.", "instructions_files", parse_string_list);

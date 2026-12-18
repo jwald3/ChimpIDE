@@ -4,6 +4,7 @@ pub mod ai_panel;
 pub mod commit;
 pub mod create_pr;
 pub mod diff_view;
+pub mod feedback;
 pub mod git;
 pub mod my_work;
 pub mod pipeline;

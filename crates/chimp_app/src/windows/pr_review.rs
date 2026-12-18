@@ -6,10 +6,8 @@
 use chimp_ado::models::{
     CommentThread, MergeStatus, PrChangedFile, PullRequest, ReviewerVote, ThreadStatus,
 };
-use chimp_ai::claude::{ClaudeAuth, ClaudeClient};
-use chimp_ai::drafting::{draft_pr_reply, draft_pr_review_summary};
+use chimp_ai::drafting::{DraftBackend, draft_pr_reply, draft_pr_review_summary};
 use chimp_core::project::Project;
-use chimp_core::secrets::SecretStore;
 use chimp_git::{DiffTarget, Git};
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::base::StyledExt;
@@ -162,23 +160,18 @@ impl PrReviewPanel {
     }
 
     fn generate_ai_summary(&mut self, cx: &mut Context<Self>) {
-        let auth = match ClaudeAuth::resolve(&SecretStore::default()) {
-            Ok(a) => a,
+        let backend = match DraftBackend::resolve(
+            self.project.config.ai.provider,
+            &self.project.config.ai.model,
+            &self.project.root_path,
+        ) {
+            Ok(b) => b,
             Err(e) => {
                 self.status = Some(e.to_string());
                 cx.notify();
                 return;
             }
         };
-        let client = match ClaudeClient::new(auth) {
-            Ok(c) => c,
-            Err(e) => {
-                self.status = Some(e.to_string());
-                cx.notify();
-                return;
-            }
-        };
-        let model = self.project.config.ai.model.clone();
         let title = self.pr.title.clone();
         let desc = self.pr.description.clone();
         let diff = self.diff_text.clone();
@@ -187,7 +180,7 @@ impl PrReviewPanel {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    runtime().block_on(draft_pr_review_summary(&client, &model, &title, &desc, &diff))
+                    runtime().block_on(draft_pr_review_summary(&backend, &title, &desc, &diff))
                 })
                 .await;
             let _ = this.update(cx, |panel, cx| {
@@ -210,23 +203,18 @@ impl PrReviewPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let auth = match ClaudeAuth::resolve(&SecretStore::default()) {
-            Ok(a) => a,
+        let backend = match DraftBackend::resolve(
+            self.project.config.ai.provider,
+            &self.project.config.ai.model,
+            &self.project.root_path,
+        ) {
+            Ok(b) => b,
             Err(e) => {
                 self.status = Some(e.to_string());
                 cx.notify();
                 return;
             }
         };
-        let client = match ClaudeClient::new(auth) {
-            Ok(c) => c,
-            Err(e) => {
-                self.status = Some(e.to_string());
-                cx.notify();
-                return;
-            }
-        };
-        let model = self.project.config.ai.model.clone();
         let thread_text = thread
             .comments
             .iter()
@@ -239,7 +227,7 @@ impl PrReviewPanel {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    runtime().block_on(draft_pr_reply(&client, &model, &thread_text, None))
+                    runtime().block_on(draft_pr_reply(&backend, &thread_text, None))
                 })
                 .await;
             let _ = this.update_in(cx, |panel, window, cx| {

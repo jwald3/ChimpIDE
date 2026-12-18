@@ -6,7 +6,8 @@
 
 use chimp_ado::auth::{EntraConfig, sign_in_entra_interactive};
 use chimp_ai::claude::api_key_ref;
-use chimp_core::config::AiMode;
+use chimp_ai::claude_code::find_claude_cli;
+use chimp_core::config::{AiMode, AiProvider};
 use chimp_core::project::{AdoProjectRef, Project};
 use chimp_core::secrets::{SecretStore, SecretString};
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
@@ -46,6 +47,7 @@ pub struct SettingsPanel {
     ado_project_input: Entity<InputState>,
     ado_repo_input: Entity<InputState>,
     ado_pat_input: Entity<InputState>,
+    claude_cli_note: String,
     status: Option<String>,
     _task: Option<Task<()>>,
     focus: FocusHandle,
@@ -108,6 +110,11 @@ impl SettingsPanel {
             InputState::new(window, cx).placeholder("Personal Access Token (stored in Windows Credential Manager)")
         });
 
+        let claude_cli_note = find_claude_cli().map_or_else(
+            || "Claude Code CLI not found on PATH".to_owned(),
+            |p| format!("Detected CLI: {}", p.display()),
+        );
+
         Self {
             project,
             ado,
@@ -120,6 +127,7 @@ impl SettingsPanel {
             ado_project_input,
             ado_repo_input,
             ado_pat_input,
+            claude_cli_note,
             status: None,
             _task: None,
             focus: cx.focus_handle(),
@@ -172,6 +180,20 @@ impl SettingsPanel {
     fn set_mode(&mut self, mode: AiMode, cx: &mut Context<Self>) {
         self.project.config.ai.mode = mode;
         self.status = Some(format!("AI mode set to {mode:?}."));
+        cx.emit(SettingsEvent::ProjectUpdated(self.project.clone()));
+        cx.notify();
+    }
+
+    fn set_provider(&mut self, provider: AiProvider, cx: &mut Context<Self>) {
+        self.project.config.ai.provider = provider;
+        self.status = Some(match provider {
+            AiProvider::ClaudeCode => {
+                "AI backend set to local Claude Code CLI (uses your Claude subscription, MCP servers, and skills).".into()
+            }
+            AiProvider::AnthropicApi => {
+                "AI backend set to direct Anthropic Messages API.".into()
+            }
+        });
         cx.emit(SettingsEvent::ProjectUpdated(self.project.clone()));
         cx.notify();
     }
@@ -278,6 +300,8 @@ impl Focusable for SettingsPanel {
 impl Render for SettingsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mode = self.project.config.ai.mode;
+        let provider = self.project.config.ai.provider;
+        let claude_cli_note = self.claude_cli_note.clone();
         let exclusions = {
             let mut all: Vec<&str> = chimp_core::config::BUILTIN_EXCLUSIONS.to_vec();
             for ex in self.project.config.ai.exclusions() {
@@ -307,6 +331,33 @@ impl Render for SettingsPanel {
         // Section 1: AI Settings
         let ai_sec = card()
             .child(div().font_bold().text_sm().text_color(rgb(TEXT_BRIGHT)).child("AI Assistant Settings"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child("Backend:")
+                    .child(button(
+                        "provider-claude-code",
+                        if provider == AiProvider::ClaudeCode {
+                            "[*] Claude Code (CLI)"
+                        } else {
+                            "[ ] Claude Code (CLI)"
+                        },
+                        cx.listener(|this, _, _, cx| this.set_provider(AiProvider::ClaudeCode, cx)),
+                    ))
+                    .child(button(
+                        "provider-anthropic-api",
+                        if provider == AiProvider::AnthropicApi {
+                            "[*] Anthropic API Key"
+                        } else {
+                            "[ ] Anthropic API Key"
+                        },
+                        cx.listener(|this, _, _, cx| this.set_provider(AiProvider::AnthropicApi, cx)),
+                    ))
+                    .child(div().text_color(rgb(0x86_8A_91)).child(SharedString::from(claude_cli_note))),
+            )
             .child(
                 div()
                     .flex()

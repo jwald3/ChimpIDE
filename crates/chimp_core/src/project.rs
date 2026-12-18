@@ -6,7 +6,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::commands::CommandRule;
-use crate::config::{self, Diagnostic, ProjectConfig, RunProfile};
+use crate::config::{
+    self, Diagnostic, EnvKind, FeedbackAuth, FeedbackConfig, FeedbackEnvironment, ProjectConfig,
+    RunProfile,
+};
 use crate::session::ReferenceRepo;
 use crate::settings::AppDirs;
 
@@ -236,6 +239,116 @@ pub fn detect_run_profiles(root: &Path) -> Vec<RunProfile> {
     profiles
 }
 
+/// Auto-detects an app's feedback API environments from repo `appsettings.json` files (such as
+/// `mcp/src/*/appsettings.json` containing `Environments: { dev/test/prod: { BaseUrl } }`).
+#[must_use]
+pub fn detect_feedback_config(root: &Path) -> Option<FeedbackConfig> {
+    let mut candidates = Vec::new();
+    for base in [root.join("mcp").join("src"), root.join("src")] {
+        if let Ok(entries) = fs::read_dir(&base) {
+            for entry in entries.flatten() {
+                let cfg = entry.path().join("appsettings.json");
+                if cfg.is_file() {
+                    candidates.push(cfg);
+                }
+            }
+        }
+    }
+
+    for path in candidates {
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let cleaned = strip_json_line_comments(&raw);
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&cleaned) else {
+            continue;
+        };
+        let Some(obj) = val.as_object() else {
+            continue;
+        };
+        for section in obj.values() {
+            let Some(envs_obj) = section.get("Environments").and_then(|v| v.as_object()) else {
+                continue;
+            };
+            let mut environments = Vec::new();
+            for (name, env_val) in envs_obj {
+                let Some(url) = env_val
+                    .get("BaseUrl")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let env_kind = match name.to_lowercase().as_str() {
+                    "dev" | "development" => EnvKind::Dev,
+                    "test" | "qa" => EnvKind::Test,
+                    "staging" | "stage" | "uat" => EnvKind::Staging,
+                    "prod" | "production" => EnvKind::Prod,
+                    _ => EnvKind::Local,
+                };
+                environments.push(FeedbackEnvironment {
+                    name: name.clone(),
+                    env: env_kind,
+                    base_url: url.trim_end_matches('/').to_owned(),
+                });
+            }
+            if !environments.is_empty() {
+                environments.sort_by_key(|e| match e.env {
+                    EnvKind::Dev => 0,
+                    EnvKind::Test => 1,
+                    EnvKind::Staging => 2,
+                    EnvKind::Prod => 3,
+                    EnvKind::Local => 4,
+                });
+                let default_env = section
+                    .get("DefaultEnvironment")
+                    .and_then(|v| v.as_str())
+                    .map_or_else(|| environments[0].name.clone(), str::to_owned);
+                return Some(FeedbackConfig {
+                    default_env,
+                    endpoint: "api/feedback".into(),
+                    auth: FeedbackAuth::Negotiate,
+                    environments,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn strip_json_line_comments(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for line in input.lines() {
+        let mut in_str = false;
+        let mut escaped = false;
+        let bytes = line.as_bytes();
+        let mut cut = line.len();
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_str {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    in_str = false;
+                }
+            } else if b == b'"' {
+                in_str = true;
+            } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                cut = i;
+                break;
+            }
+            i += 1;
+        }
+        out.push_str(&line[..cut]);
+        out.push('\n');
+    }
+    out
+}
+
 impl Project {
     /// Opens the folder at `root`.
     ///
@@ -245,7 +358,12 @@ impl Project {
         let root_path = canonical_root(root)?;
         let project_toml = read_optional(&root_path.join(".chimpide").join("project.toml"))?;
         let user_toml = read_optional(&dirs.project_override_file(&root_path))?;
-        let loaded = config::load(project_toml.as_deref(), user_toml.as_deref());
+        let mut loaded = config::load(project_toml.as_deref(), user_toml.as_deref());
+        if loaded.config.feedback.environments.is_empty()
+            && let Some(detected) = detect_feedback_config(&root_path)
+        {
+            loaded.config.feedback = detected;
+        }
 
         let git = GitDirs::find(&root_path);
         let default_branch = git.as_ref().and_then(GitDirs::default_branch);

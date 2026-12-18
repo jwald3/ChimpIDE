@@ -2,6 +2,7 @@
 //! drafting helpers, and crash recovery.
 
 pub mod claude;
+pub mod claude_code;
 pub mod drafting;
 pub mod engine;
 pub mod policy;
@@ -15,6 +16,9 @@ pub enum Error {
     /// No Claude API key or OAuth access token configured.
     #[error("Claude credentials not configured (set API key in Settings -> AI or ANTHROPIC_API_KEY)")]
     MissingCredentials,
+    /// Local Claude Code CLI executable (`claude`) was not found.
+    #[error("Claude Code CLI (`claude`) was not found on PATH or standard install locations")]
+    ClaudeCodeNotFound,
     /// HTTP transport failure.
     #[error("Claude HTTP error: {0}")]
     Http(String),

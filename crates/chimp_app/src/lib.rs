@@ -6,6 +6,7 @@ pub mod actions;
 pub mod ado_state;
 pub mod diff;
 pub mod editor;
+pub mod feedback_client;
 pub mod keymap;
 pub mod language_servers;
 pub mod languages;

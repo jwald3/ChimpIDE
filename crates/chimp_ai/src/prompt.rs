@@ -120,6 +120,7 @@ pub fn build_initial_user_message(
                 ContextItemKind::TestFailure => "Test Failure",
                 ContextItemKind::Error => "Diagnostic Error",
                 ContextItemKind::ReferenceRepo => "Reference Repository",
+                ContextItemKind::Feedback => "User Feedback",
             };
             let _ = writeln!(out, "### {kind_label}: {}\n```\n{text}\n```\n", item.label);
         }

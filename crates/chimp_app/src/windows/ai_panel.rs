@@ -8,10 +8,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use chimp_ai::claude::{ClaudeAuth, ClaudeClient, ImageAttachment};
+use chimp_ai::claude_code::{find_claude_cli, spawn_claude_code_run};
 use chimp_ai::engine::{
     CompletedRun, PLAN_AUTO_APPROVE_DELAY, PlanDecision, RunHandle, RunLaunch, spawn_run,
 };
 use chimp_ai::recovery::{remove_run_snapshot, save_run_snapshot};
+use chimp_core::config::AiProvider;
 use chimp_core::history::HistoryStore;
 use chimp_core::plan::AiPlan;
 use chimp_core::project::{Project, sibling_repos};
@@ -76,6 +78,7 @@ pub struct AiPanel {
     project: Project,
     ado: SharedAdo,
     runs_dir: PathBuf,
+    claude_cli_available: bool,
     session: TaskSession,
     prompt_input: Entity<TextareaState>,
     ref_filter_input: Entity<InputState>,
@@ -117,11 +120,18 @@ impl AiPanel {
         let ref_filter_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter sibling repos..."));
         let available_refs = sibling_repos(&project.root_path);
+        let claude_cli_available = find_claude_cli().is_some();
         let session = TaskSession::new(project.root_path.clone(), branch, &sessions_dir);
+        let status_line = if project.config.ai.provider == AiProvider::ClaudeCode && claude_cli_available {
+            "Ready (Claude Code)".into()
+        } else {
+            "Ready".into()
+        };
         Self {
             project,
             ado,
             runs_dir,
+            claude_cli_available,
             session,
             prompt_input,
             ref_filter_input,
@@ -138,7 +148,7 @@ impl AiPanel {
             step_log: Vec::new(),
             usage: RunUsage::default(),
             budget_warning: None,
-            status_line: "Ready".into(),
+            status_line,
             error_banner: None,
             last_completed: None,
             acceptance_criteria: Vec::new(),
@@ -382,31 +392,17 @@ impl AiPanel {
             cx.notify();
             return;
         }
-        let auth = match ClaudeAuth::resolve(&SecretStore::default()) {
-            Ok(a) => a,
-            Err(e) => {
-                self.error_banner = Some(e.to_string());
-                cx.notify();
-                return;
-            }
-        };
-        let client = match ClaudeClient::new(auth) {
-            Ok(c) => c,
-            Err(e) => {
-                self.error_banner = Some(e.to_string());
-                cx.notify();
-                return;
-            }
-        };
+        let provider = self.project.config.ai.provider;
+        let use_claude_code = provider == AiProvider::ClaudeCode;
 
-        let (continue_run, prior_messages) = if continue_existing {
+        let (continue_run, prior_messages, resume_session_id) = if continue_existing {
             if let Some(prev) = self.last_completed.take() {
-                (Some(prev.run), prev.messages)
+                (Some(prev.run), prev.messages, prev.claude_session_id)
             } else {
-                (None, Vec::new())
+                (None, Vec::new(), None)
             }
         } else {
-            (None, Vec::new())
+            (None, Vec::new(), None)
         };
 
         let images: Vec<ImageAttachment> = self
@@ -438,7 +434,16 @@ impl AiPanel {
         };
 
         let _guard = runtime().enter();
-        let (handle, join_handle) = match spawn_run(client, launch) {
+        let spawn_result = if use_claude_code {
+            spawn_claude_code_run(launch, resume_session_id)
+        } else {
+            match ClaudeAuth::resolve(&SecretStore::default()).and_then(ClaudeClient::new) {
+                Ok(client) => spawn_run(client, launch),
+                Err(e) => Err(e),
+            }
+        };
+
+        let (handle, join_handle) = match spawn_result {
             Ok(pair) => pair,
             Err(e) => {
                 self.error_banner = Some(format!("Could not start run: {e}"));
@@ -490,12 +495,15 @@ impl AiPanel {
                 if let Ok(completed) = result {
                     save_run_snapshot(&runs_dir, &completed.run);
                     panel.session.runs.push(completed.run.id.clone());
+                    let has_changes = !completed.review.diff.is_empty();
                     let open_evt = AiPanelEvent::OpenReview {
                         run: completed.run.clone(),
                         review: completed.review.clone(),
                     };
                     panel.last_completed = Some(completed);
-                    cx.emit(open_evt);
+                    if has_changes {
+                        cx.emit(open_evt);
+                    }
                 }
                 cx.notify();
             });
@@ -705,11 +713,39 @@ impl Render for AiPanel {
                                         .child(SharedString::from(self.status_line.clone())),
                                 ),
                         )
-                        .child(ghost_button(
-                            "ai-settings-btn",
-                            "Settings",
-                            cx.listener(|_, _, _, cx| cx.emit(AiPanelEvent::OpenSettings)),
-                        )),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(ghost_button(
+                                    "ai-provider-toggle",
+                                    match self.project.config.ai.provider {
+                                        AiProvider::ClaudeCode => {
+                                            if self.claude_cli_available {
+                                                "Claude Code"
+                                            } else {
+                                                "Claude Code (missing)"
+                                            }
+                                        }
+                                        AiProvider::AnthropicApi => "Anthropic API",
+                                    },
+                                    cx.listener(|this, _, _, cx| {
+                                        this.project.config.ai.provider =
+                                            match this.project.config.ai.provider {
+                                                AiProvider::ClaudeCode => AiProvider::AnthropicApi,
+                                                AiProvider::AnthropicApi => AiProvider::ClaudeCode,
+                                            };
+                                        this.error_banner = None;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(ghost_button(
+                                    "ai-settings-btn",
+                                    "Settings",
+                                    cx.listener(|_, _, _, cx| cx.emit(AiPanelEvent::OpenSettings)),
+                                )),
+                        ),
                 )
                 .child(
                     div()
@@ -1183,5 +1219,6 @@ const fn kind_short(k: ContextItemKind) -> &'static str {
         ContextItemKind::TestFailure => "Test",
         ContextItemKind::Error => "Err",
         ContextItemKind::ReferenceRepo => "Ref",
+        ContextItemKind::Feedback => "Feedback",
     }
 }

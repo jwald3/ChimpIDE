@@ -9,8 +9,8 @@ use crate::actions::{
     FixWithAi, GoToDefinition, NavBack, NavForward, OpenFilePicker, OpenFolder, OpenSettings, Push,
     QuitApp, RecentFiles, Rename, RunTests, RunUnified, SaveAll, SearchAction, SearchEverywhere,
     SearchFile, SearchInFiles, SearchSymbol, StartWork, StopAiRun, ToggleAi, ToggleCommit,
-    ToggleGit, ToggleMyWork, ToggleProject, TogglePullRequests, ToggleRun, ToggleTerminal,
-    UpdateProject,
+    ToggleFeedback, ToggleGit, ToggleMyWork, ToggleProject, TogglePullRequests, ToggleRun,
+    ToggleTerminal, UpdateProject,
 };
 
 /// Registers the full JetBrains-style application menus into `GlobalState` for `AppMenuBar`.
@@ -56,6 +56,7 @@ pub fn install_menus(cx: &mut App) {
                         MenuItem::action("Git", ToggleGit),
                         MenuItem::separator(),
                         MenuItem::action("AI Assistant", ToggleAi),
+                        MenuItem::action("Feedback Inbox", ToggleFeedback),
                         MenuItem::action("My Work", ToggleMyWork),
                         MenuItem::action("Pull Requests", TogglePullRequests),
                     ],
@@ -119,6 +120,7 @@ pub fn install_menus(cx: &mut App) {
             name: "AI".into(),
             items: vec![
                 MenuItem::action("AI Assistant", ToggleAi),
+                MenuItem::action("Feedback Inbox", ToggleFeedback),
                 MenuItem::action("Ask AI about Selection", AskAiSelection),
                 MenuItem::action("Fix Error with AI", FixWithAi),
                 MenuItem::separator(),

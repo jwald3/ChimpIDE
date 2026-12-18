@@ -2,10 +2,8 @@
 //! shows failing job/step, extracted log tail, AI explanation of likely root cause, and "Fix with AI".
 
 use chimp_ado::models::{FailedStep, PipelineRun};
-use chimp_ai::claude::{ClaudeAuth, ClaudeClient};
-use chimp_ai::drafting::explain_pipeline_failure;
+use chimp_ai::drafting::{DraftBackend, explain_pipeline_failure};
 use chimp_core::project::Project;
-use chimp_core::secrets::SecretStore;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::base::StyledExt;
 use gpui_kit::{
@@ -98,23 +96,18 @@ impl PipelinePanel {
     }
 
     fn analyze_with_ai(&mut self, cx: &mut Context<Self>) {
-        let auth = match ClaudeAuth::resolve(&SecretStore::default()) {
-            Ok(a) => a,
+        let backend = match DraftBackend::resolve(
+            self.project.config.ai.provider,
+            &self.project.config.ai.model,
+            &self.project.root_path,
+        ) {
+            Ok(b) => b,
             Err(e) => {
                 self.status = Some(e.to_string());
                 cx.notify();
                 return;
             }
         };
-        let client = match ClaudeClient::new(auth) {
-            Ok(c) => c,
-            Err(e) => {
-                self.status = Some(e.to_string());
-                cx.notify();
-                return;
-            }
-        };
-        let model = self.project.config.ai.model.clone();
         let name = self.run.definition_name.clone();
         let step = self
             .failed_steps
@@ -128,7 +121,7 @@ impl PipelinePanel {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    runtime().block_on(explain_pipeline_failure(&client, &model, &name, &step, &logs))
+                    runtime().block_on(explain_pipeline_failure(&backend, &name, &step, &logs))
                 })
                 .await;
             let _ = this.update(cx, |panel, cx| {

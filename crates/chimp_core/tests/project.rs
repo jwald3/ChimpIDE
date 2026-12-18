@@ -336,3 +336,56 @@ args = ["ef", "database", "update"]
         chimp_core::config::EnvKind::Test
     );
 }
+
+#[test]
+fn detect_feedback_config_reads_commented_appsettings_and_toml_overrides() {
+    let (_tmp, root, dirs) = setup();
+    write(
+        &root.join("mcp/src/SurveyMcp/appsettings.json"),
+        r#"{
+  "SurveyMcp": {
+    "DefaultEnvironment": "dev",
+    // comment line with https://ignored.example
+    "Environments": {
+      "dev": { "BaseUrl": "https://apis-dev.ica.com/SurveyIntelligence/" },
+      "test": { "BaseUrl": "https://apis-test.ica.com/SurveyIntelligence/" },
+      "prod": { "BaseUrl": "https://apis.ica.com/SurveyIntelligence/" }
+    }
+  }
+}"#,
+    );
+    let p = Project::open(&root, &dirs).expect("open");
+    assert_eq!(p.config.feedback.default_env, "dev");
+    assert_eq!(p.config.feedback.endpoint, "api/feedback");
+    assert_eq!(p.config.feedback.environments.len(), 3);
+    assert_eq!(p.config.feedback.environments[0].name, "dev");
+    assert_eq!(
+        p.config.feedback.environments[0].base_url,
+        "https://apis-dev.ica.com/SurveyIntelligence"
+    );
+
+    // Explicit `.chimpide/project.toml` `[feedback]` overrides auto-detection.
+    write(
+        &root.join(".chimpide/project.toml"),
+        r#"
+schema = 1
+[feedback]
+default_env = "local"
+endpoint = "api/v2/feedback"
+auth = "none"
+
+[[feedback.environments]]
+name = "local"
+env = "local"
+base_url = "http://localhost:5150"
+"#,
+    );
+    let p2 = Project::open(&root, &dirs).expect("open2");
+    assert_eq!(p2.config.feedback.default_env, "local");
+    assert_eq!(p2.config.feedback.endpoint, "api/v2/feedback");
+    assert_eq!(
+        p2.config.feedback.auth,
+        chimp_core::config::FeedbackAuth::None
+    );
+    assert_eq!(p2.config.feedback.environments.len(), 1);
+}

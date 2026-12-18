@@ -6,8 +6,8 @@ use std::fs;
 use std::path::Path;
 
 use chimp_app::actions::{
-    self, CreatePullRequest, OpenSettings, SearchEverywhere, ToggleAi, ToggleMyWork,
-    TogglePullRequests, ToggleTerminal,
+    self, CreatePullRequest, OpenSettings, SearchEverywhere, ToggleAi, ToggleFeedback,
+    ToggleMyWork, TogglePullRequests, ToggleTerminal,
 };
 use chimp_app::keymap::Keymap;
 use chimp_app::workspace::{Workspace, WorkspaceOptions};
@@ -66,6 +66,7 @@ fn opens_ai_my_work_prs_search_and_settings_panels(cx: &mut TestAppContext) {
     window
         .update(cx, |_, window, cx| {
             window.dispatch_action(Box::new(ToggleMyWork), cx);
+            window.dispatch_action(Box::new(ToggleFeedback), cx);
             window.dispatch_action(Box::new(TogglePullRequests), cx);
             window.dispatch_action(Box::new(ToggleTerminal), cx);
             window.dispatch_action(Box::new(SearchEverywhere), cx);

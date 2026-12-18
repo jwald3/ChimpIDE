@@ -62,6 +62,8 @@ pub enum ContextItemKind {
     Error,
     /// Read-only sibling reference repository.
     ReferenceRepo,
+    /// In-app user feedback item from an application's feedback API.
+    Feedback,
 }
 
 /// One visible, editable context chip in the AI panel.

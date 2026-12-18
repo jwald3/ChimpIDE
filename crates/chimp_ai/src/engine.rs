@@ -108,6 +108,26 @@ pub struct RunHandle {
 }
 
 impl RunHandle {
+    pub(crate) fn new(
+        run_id: String,
+        worktree_path: PathBuf,
+        run_branch: String,
+        base_commit: String,
+        events: async_channel::Receiver<RunEvent>,
+        control_tx: mpsc::UnboundedSender<RunControl>,
+        cancel_tx: watch::Sender<bool>,
+    ) -> Self {
+        Self {
+            run_id,
+            worktree_path,
+            run_branch,
+            base_commit,
+            events,
+            control_tx,
+            cancel_tx,
+        }
+    }
+
     /// Sends an approval decision to the paused run.
     pub fn resolve_approval(&self, request_id: String, decision: ApprovalDecision) {
         let _ = self
@@ -137,6 +157,8 @@ pub struct CompletedRun {
     pub run: AiRun,
     /// Full conversation messages (retained for follow-up runs).
     pub messages: Vec<Message>,
+    /// Claude Code CLI session id (used with `--resume` on follow-up runs).
+    pub claude_session_id: Option<String>,
     /// Computed review against the developer's working tree.
     pub review: RunReview,
 }
@@ -231,6 +253,7 @@ pub fn spawn_run(
         CompletedRun {
             run,
             messages: final_messages,
+            claude_session_id: None,
             review,
         }
     });
@@ -238,7 +261,7 @@ pub fn spawn_run(
     Ok((handle, task))
 }
 
-fn run_root_fallback(run: &AiRun) -> PathBuf {
+pub(crate) fn run_root_fallback(run: &AiRun) -> PathBuf {
     // Derive main repo root from git worktree common-dir when available.
     let wt_git = Git::new(&run.worktree_path);
     if let Ok(common) = wt_git.run(&["rev-parse", "--git-common-dir"]) {

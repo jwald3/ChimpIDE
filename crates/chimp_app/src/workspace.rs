@@ -10,13 +10,11 @@ use std::time::{Duration, Instant};
 
 use chimp_ado::models::{PipelineRun, PullRequest, StateCategory, WorkItem};
 use chimp_ado::poller::{ACTIVE_CADENCE, ActivityNotification, PollTracker, poll_once};
-use chimp_ai::claude::{ClaudeAuth, ClaudeClient};
-use chimp_ai::drafting::draft_commit_message;
+use chimp_ai::drafting::{DraftBackend, draft_commit_message};
 use chimp_ai::recovery::recover_on_startup;
 use chimp_core::project::Project;
 use chimp_core::review::RunReview;
 use chimp_core::run::AiRun;
-use chimp_core::secrets::SecretStore;
 use chimp_core::session::{ContextItem, ContextItemKind, PullRequestRef, WorkItemRef};
 use chimp_git::{DiffTarget, Git, apply_review, compute_run_diff};
 use gpui_kit::assets::IconName;
@@ -35,8 +33,8 @@ use crate::actions::{
     FixWithAi, GoToDefinition, NavBack, NavForward, OpenFilePicker, OpenFolder, OpenSettings, Push,
     QuitApp, RecentFiles, Rename, RunTests, RunUnified, SaveAll, SearchAction, SearchEverywhere,
     SearchFile, SearchInFiles, SearchSymbol, StartWork, StopAiRun, ToggleAi, ToggleCommit,
-    ToggleGit, ToggleMyWork, ToggleProject, TogglePullRequests, ToggleRun, ToggleTerminal,
-    UpdateProject,
+    ToggleFeedback, ToggleGit, ToggleMyWork, ToggleProject, TogglePullRequests, ToggleRun,
+    ToggleTerminal, UpdateProject,
 };
 use crate::ado_state::SharedAdo;
 use crate::editor::{EditorEvent, EditorPanel};
@@ -48,7 +46,7 @@ use crate::repo::{GitOp, PushPlan, Repo, RepoEvent, VcsRequest};
 use crate::runtime::runtime;
 use crate::status::StatusInfo;
 use crate::theme::{
-    ACCENT_AI, ACCENT_BLUE, ACCENT_GREEN, BG_CARD, BG_CHROME, BG_CONTROL, BG_EDITOR,
+    ACCENT_AI, ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, BG_CARD, BG_CHROME, BG_CONTROL, BG_EDITOR,
     BORDER_DARK, BORDER_SUBTLE, TEXT_BRIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SUBTLE,
 };
 use crate::window_state::{DockLayout, Side, WindowState};
@@ -56,6 +54,7 @@ use crate::windows::ai_panel::{AiPanel, AiPanelEvent};
 use crate::windows::commit::{CommitPanel, DraftCommitMessage};
 use crate::windows::create_pr::{CreatePrEvent, CreatePrPanel};
 use crate::windows::diff_view::{DiffContent, DiffView};
+use crate::windows::feedback::{FeedbackPanel, FeedbackPanelEvent};
 use crate::windows::git::GitPanel;
 use crate::windows::my_work::{MyWorkEvent, MyWorkPanel};
 use crate::windows::pipeline::{PipelinePanel, PipelinePanelEvent};
@@ -136,6 +135,7 @@ enum StartWorkPrompt {
 pub struct Workspace {
     project: Project,
     ado: SharedAdo,
+    watch_files: bool,
     runs_dir: PathBuf,
     sessions_dir: PathBuf,
     menu_bar: Entity<AppMenuBar>,
@@ -148,6 +148,7 @@ pub struct Workspace {
     commit_panel: Option<Entity<CommitPanel>>,
     git_panel: Option<Entity<GitPanel>>,
     ai_panel: Option<Entity<AiPanel>>,
+    feedback_panel: Option<Entity<FeedbackPanel>>,
     my_work_panel: Option<Entity<MyWorkPanel>>,
     pr_panel: Option<Entity<PullRequestsPanel>>,
     usages_panel: Option<Entity<UsagesPanel>>,
@@ -441,6 +442,7 @@ impl Workspace {
         Self {
             project,
             ado,
+            watch_files: options.watch_files,
             runs_dir,
             sessions_dir,
             menu_bar,
@@ -453,6 +455,7 @@ impl Workspace {
             commit_panel: None,
             git_panel: None,
             ai_panel: None,
+            feedback_panel: None,
             my_work_panel: None,
             pr_panel: None,
             usages_panel: None,
@@ -833,7 +836,8 @@ impl Workspace {
             return panel.clone();
         }
         let root = self.project.root_path.clone();
-        let panel = cx.new(|cx| TerminalPanel::new(root, cx));
+        let live_wake = self.watch_files;
+        let panel = cx.new(|cx| TerminalPanel::new(root, live_wake, cx));
         cx.subscribe_in(
             &panel,
             window,
@@ -1113,7 +1117,9 @@ impl Workspace {
 
     fn draft_commit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let git = self.repo.read(cx).git().clone();
+        let provider = self.project.config.ai.provider;
         let model = self.project.config.ai.model.clone();
+        let root = self.project.root_path.clone();
         let link_style = self.project.config.git.commit_link_style;
         let wi = self
             .ai_panel
@@ -1132,13 +1138,11 @@ impl Workspace {
                     if diff.trim().is_empty() {
                         return Err("Stage at least one file before drafting a commit message.".into());
                     }
-                    let auth = ClaudeAuth::resolve(&SecretStore::default())
+                    let backend = DraftBackend::resolve(provider, &model, &root)
                         .map_err(|e| e.to_string())?;
-                    let client = ClaudeClient::new(auth).map_err(|e| e.to_string())?;
                     runtime()
                         .block_on(draft_commit_message(
-                            &client,
-                            &model,
+                            &backend,
                             &diff,
                             wi.as_ref(),
                             link_style,
@@ -2240,6 +2244,79 @@ impl Workspace {
         self.toggle_tool(&panel, DockPlacement::Right, window, cx);
     }
 
+    fn feedback_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<FeedbackPanel> {
+        if let Some(panel) = &self.feedback_panel {
+            return panel.clone();
+        }
+        let cfg = self.project.config.feedback.clone();
+        let panel = cx.new(|cx| FeedbackPanel::new(cfg, window, cx));
+        cx.subscribe_in(
+            &panel,
+            window,
+            |this, _, event: &FeedbackPanelEvent, window, cx| match event {
+                FeedbackPanelEvent::FixBatchWithAi {
+                    env_name,
+                    items,
+                    auto_start,
+                } => {
+                    if items.is_empty() {
+                        return;
+                    }
+                    let prompt =
+                        crate::feedback_client::suggested_batch_ai_prompt(items, env_name);
+                    let ctx_items: Vec<ContextItem> = items
+                        .iter()
+                        .map(|item| ContextItem {
+                            kind: ContextItemKind::Feedback,
+                            reference: format!("feedback:{env_name}:{}", item.feedback_id),
+                            label: format!(
+                                "#{} [{}] {}",
+                                item.feedback_id,
+                                item.kind,
+                                item.location_label()
+                            ),
+                            content: Some(item.to_ai_context(env_name)),
+                            pinned: true,
+                        })
+                        .collect();
+                    let ai = this.show_ai_panel(window, cx);
+                    ai.update(cx, |p, cx| {
+                        for ctx_item in ctx_items {
+                            p.add_context_item(ctx_item, cx);
+                        }
+                        p.prefill_prompt(prompt, *auto_start, window, cx);
+                    });
+                }
+                FeedbackPanelEvent::ConfigUpdated(cfg) => {
+                    this.project.config.feedback = cfg.clone();
+                    this.notification = Some("Feedback API configuration updated.".into());
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        self.dock.update(cx, |d, cx| {
+            d.add_panel(
+                panel.clone(),
+                DockPlacement::Right,
+                Some(px(RIGHT_WIDTH)),
+                window,
+                cx,
+            );
+        });
+        self.feedback_panel = Some(panel.clone());
+        panel
+    }
+
+    fn toggle_feedback(&mut self, _: &ToggleFeedback, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.feedback_panel(window, cx);
+        self.toggle_tool(&panel, DockPlacement::Right, window, cx);
+    }
+
     fn toggle_pull_requests(
         &mut self,
         _: &TogglePullRequests,
@@ -2997,6 +3074,16 @@ impl Render for Workspace {
                 }),
             ))
             .child(crate::windows::rail_button(
+                "rail-feedback",
+                "Feedback Inbox",
+                IconName::MessageSquare,
+                right_open && self.feedback_panel.is_some(),
+                ACCENT_AMBER,
+                cx.listener(|this, _, window, cx| {
+                    this.toggle_feedback(&ToggleFeedback, window, cx);
+                }),
+            ))
+            .child(crate::windows::rail_button(
                 "rail-settings",
                 "Settings (Ctrl+Alt+S)",
                 IconName::Settings,
@@ -3025,6 +3112,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::push))
             .on_action(cx.listener(Self::update_project))
             .on_action(cx.listener(Self::toggle_ai))
+            .on_action(cx.listener(Self::toggle_feedback))
             .on_action(cx.listener(Self::toggle_my_work))
             .on_action(cx.listener(Self::toggle_pull_requests))
             .on_action(cx.listener(Self::stop_ai_run))
